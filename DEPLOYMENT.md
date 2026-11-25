@@ -81,3 +81,56 @@ Data uji yang dibuat test nomor 8 sudah dihapus lagi oleh test nomor 12, jadi is
 | SEO | 100 |
 
 FCP 0,9 s, LCP 1,1 s, TBT 30 ms, CLS 0. Report lengkap ada di `audit/lighthouse-production-mobile.html`. Best Practices masih 96 karena console error 401 dari `me.php` dan `favicon.ico` 404, sama seperti di lokal.
+
+## Cek error detail di production
+
+Setting PHP website production: `display_errors` Off, `log_errors` On, `expose_php` Off. Error tetap tercatat di log server, tapi tidak dikirim ke browser. File API juga memanggil `ini_set('display_errors', '0')` dan menangkap error dengan `try/catch`, lalu hanya mengirim pesan umum.
+
+| No | Request ke production | Status | Response | Ada detail error? |
+| :---: | :--- | :---: | :--- | :---: |
+| 1 | `POST API/login.php` body JSON rusak `{"email":` | 400 | `Body request harus berupa JSON object yang valid.` | Tidak |
+| 2 | `POST API/login.php` dengan `Content-Type: text/plain` | 415 | `Header Content-Type wajib berupa application/json` | Tidak |
+| 3 | `POST API/login.php` dengan `email` berupa array (memicu warning PHP) | 422 | `Data login tidak valid.` | Tidak, warning tidak tampil |
+| 4 | `GET API/alat.php?q[]=x` (memicu warning PHP) | 200 | `{"status":"success","total":0,"data":[]}` | Tidak, warning tidak tampil |
+| 5 | `GET API/alat.php?id=1 OR 1=1` | 400 | `Parameter id harus berupa angka bulat positif.` | Tidak |
+| 6 | `PUT API/health.php` | 405 | `Method tidak diizinkan. Hanya menerima GET.` | Tidak |
+| 7 | `GET API/tidakada.php` | 404 | Halaman 404 bawaan Hostinger | Tidak |
+| 8 | `GET API/middleware.php` dibuka langsung | 200 | Kosong | Tidak |
+
+Semua response di atas sudah dicek tidak memuat kata `Warning`, `Fatal error`, `Stack trace`, path `/home/`, maupun `.php on line`. Error database (MySQL mati) sudah diuji di lokal pada test nomor 13 dan menghasilkan 500 `Terjadi kesalahan pada server.` tanpa detail SQL.
+
+## Cek secret
+
+| No | Tempat | Yang dicek | Hasil |
+| :---: | :--- | :--- | :--- |
+| 1 | Repository GitHub (publik) | `.env` ikut ter-track | Tidak, hanya `.env.example` |
+| 2 | Riwayat git semua commit | `.env` pernah di-commit | Tidak pernah |
+| 3 | Riwayat git semua commit | Nilai `DB_PASS` dan `SEED_PASSWORD` | `DB_PASS` selalu kosong, `SEED_PASSWORD` hanya placeholder |
+| 4 | `.env.example` | Isi secret asli | Tidak, hanya contoh nilai |
+| 5 | `postman/globals/workspace.globals.yaml` | Token atau password | Kosong (`values: []`) |
+| 6 | File dokumentasi di repo | Password database production | Tidak ada |
+| 7 | Source publik production (`index.html`, `app.js`, `utils.js`, `styles.css`) | Kata `password`, `DB_`, `secret`, `api_key`, nama user hosting, `localhost` | Tidak ada |
+| 8 | `.env` production | Bisa dibuka dari browser | Tidak, 403 |
+| 9 | `.env.example`, `.htaccess`, `config/`, `vendor/` di production | Bisa dibuka dari browser | Tidak, 403 |
+| 10 | File log PHP (`error_log`) | Bisa dibuka dari browser | Diblokir lewat `.htaccess` baris 3, saat ini belum ada file log di server |
+| 11 | Header response | Versi PHP dan server | Tidak ada `X-Powered-By`, header `Server` hanya `hcdn` |
+
+Password database production hanya ada di `.env` di server. File itu tidak pernah masuk ke repository dan tidak bisa diakses lewat browser.
+
+## Simulasi display_errors
+
+Simulasi memakai script `tests/simulasi_error.php` yang dijalankan dengan PHP built-in server. Script ini sengaja memakai password database yang salah supaya koneksi gagal. Lewat Apache script ini ditolak 403, dan script ini tidak ikut di-upload ke production.
+
+Perintah di terminal Laragon dari folder proyek:
+
+```
+php -S 127.0.0.1:8091 -d display_errors=On tests/simulasi_error.php
+php -S 127.0.0.1:8092 -d display_errors=Off tests/simulasi_error.php
+```
+
+| URL | `display_errors=On` | `display_errors=Off` |
+| :--- | :--- | :--- |
+| `/simulasi` (error tanpa `try/catch`) | `Fatal error: Uncaught PDOException ... Access denied for user 'root'@'localhost'`, path `C:\laragon\www\pemweb-obe\config\database.php` baris 18, dan stack trace tampil di browser | HTTP 500, body kosong |
+| `/API/alat.php` (kode aplikasi) | HTTP 500, `{"error":{"code":500,"message":"Terjadi kesalahan pada server."}}` | HTTP 500, pesan yang sama |
+
+Kesimpulannya, kalau `display_errors` On, error mentah membocorkan user database, host, path folder, dan nomor baris kode. Dengan `display_errors` Off, detail itu tidak sampai ke client. API aplikasi tetap aman di kedua setting karena setiap file API memanggil `ini_set('display_errors', '0')` dan menangkap error dengan `try/catch`. Production di Hostinger memakai `display_errors` Off.
